@@ -93,7 +93,7 @@ DocumentType (optional hint for later AI; does not block upload). Six kinds. `si
   Old names still accepted on upload and mapped: SIGNED_CONTRACT and DRAFT_CONTRACT → CONTRACT, CONTRACT_ANNEX → ANNEX_ADDENDUM, PROTOCOL_DOCUMENT → PROTOCOL, IP_CERTIFICATE → OFFICIAL_RECORD, EMAIL and MEETING_NOTES → CORRESPONDENCE, VCU_EVALUATION, PLANTING_PLAN, QUALITY_SPECIFICATION, SOIL_ANALYSIS → OTHER. Send the six.
 
 Allowed file types (by MIME or extension):
-  PDF, DOCX, XLSX, XLS, TXT, CSV, EML
+  PDF, DOCX, XLSX, XLS, TXT, MD, CSV, EML
   Max size: 50 MB per file (NUBRED_MAX_UPLOAD_BYTES)
   .doc is NOT accepted — convert to .docx first.
 

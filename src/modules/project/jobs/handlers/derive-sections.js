@@ -48,6 +48,9 @@ export async function handleDeriveSections(job) {
     select: { sectionKey: true },
   });
   for (const state of extracting) {
+    const mine = steps.filter((step) => step.sectionKey === state.sectionKey);
+    const failed = mine.some((step) => step.status === "FAILED");
+    const succeeded = mine.some((step) => step.status === "SUCCEEDED");
     const stored = await db.fieldValue.count({
       where: {
         record: { projectId: run.projectId, sectionKey: state.sectionKey, deletedAt: null },
@@ -57,7 +60,9 @@ export async function handleDeriveSections(job) {
       where: {
         projectId_sectionKey: { projectId: run.projectId, sectionKey: state.sectionKey },
       },
-      data: { status: stored > 0 ? "TO_REVIEW" : "NOT_STARTED" },
+      data: {
+        status: stored > 0 || (succeeded && !failed) ? "TO_REVIEW" : "NOT_STARTED",
+      },
     });
   }
 }

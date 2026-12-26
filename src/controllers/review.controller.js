@@ -69,7 +69,8 @@ export const confirmSectionHandler = asyncHandler(async (req, res) => {
       req.db,
       req.project.id,
       req.params.sectionKey,
-      req.user.id
+      req.user.id,
+      req.tenant.id
     );
     res.status(200).json({
       success: true,

@@ -17,6 +17,7 @@ export const ALLOWED_MIME_TYPES = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.ms-excel": "xls",
   "text/plain": "txt",
+  "text/markdown": "md",
   "text/csv": "csv",
   "message/rfc822": "eml",
 };
@@ -27,6 +28,7 @@ const EXTENSION_TO_MIME = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   xls: "application/vnd.ms-excel",
   txt: "text/plain",
+  md: "text/markdown",
   csv: "text/csv",
   eml: "message/rfc822",
 };
@@ -111,7 +113,7 @@ export function validateUploadFile({ filename, mimeType, size }) {
       ok: false,
       message:
         `"${filename}" is not an allowed type. ` +
-        "Accepted: PDF, DOCX, XLSX, XLS, TXT, CSV, EML. Convert .doc files to .docx.",
+        "Accepted: PDF, DOCX, XLSX, XLS, TXT, MD, CSV, EML. Convert .doc files to .docx.",
     };
   }
 

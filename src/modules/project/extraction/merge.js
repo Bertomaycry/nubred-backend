@@ -1,8 +1,10 @@
 import {
   ensureRootRecord,
   fieldIsProtected,
+  findSingletonRecord,
   groupIdentityFor,
   recordMatchesIdentity,
+  rehomeMisplacedRecords,
   sectionIsLocked,
 } from "../field-store/repository.js";
 import { toFieldValueStatus, toPrismaConfidence } from "../field-store/status.js";
@@ -10,9 +12,46 @@ import { quoteVerifiedOnPages } from "./quote-check.js";
 import { confidenceFromDocument } from "./confidence.js";
 import { ROOT_GROUP_PATH } from "../sections/field-tree/build-zod.js";
 import { fieldKeysForGroup } from "../sections/field-tree/traverse.js";
+import { normalizeRecordRef } from "./coerce-output.js";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function valuesEqual(a, b) {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function parentPathFor(groupPath) {
+  if (!groupPath || !groupPath.includes(".")) return "";
+  return groupPath.slice(0, groupPath.lastIndexOf("."));
+}
+
+/**
+ * Resolve a model parent ref onto a real section record id.
+ * @param {{
+ *   parentRef: string | null,
+ *   groupPath: string,
+ *   byId: Map<string, { id: string, groupPath?: string | null }>,
+ *   tempToId: Map<string, string>,
+ *   batchParentsByPath: Map<string, string>,
+ * }} params
+ * @returns {string | null}
+ */
+export function resolveParentRecordId({
+  parentRef,
+  groupPath,
+  byId,
+  tempToId,
+  batchParentsByPath,
+}) {
+  const ref = normalizeRecordRef(parentRef);
+  if (ref && UUID_RE.test(ref) && byId.has(ref)) return ref;
+  if (ref && tempToId.has(ref)) return tempToId.get(ref) ?? null;
+  const parentPath = parentPathFor(groupPath);
+  if (groupPath.includes(".") && batchParentsByPath.has(parentPath)) {
+    return batchParentsByPath.get(parentPath) ?? null;
+  }
+  return null;
 }
 
 /**
@@ -45,6 +84,7 @@ export async function mergeExtractionIntoStore(tx, params) {
     defaultConfidence ?? confidenceFromDocument(document)
   );
 
+  await rehomeMisplacedRecords(tx, projectId, section);
   const existingRecords = await tx.sectionRecord.findMany({
     where: { projectId, sectionKey: section.key, deletedAt: null },
     include: { fieldValues: true },
@@ -54,8 +94,19 @@ export async function mergeExtractionIntoStore(tx, params) {
   let sortOrder =
     Math.max(0, ...existingRecords.map((r) => r.sortOrder ?? 0)) + 1;
   let wrote = false;
+  const tempToId = new Map();
+  const batchParentsByPath = new Map();
+  const pendingParents = [];
 
-  for (const proposed of parsed.records ?? []) {
+  const proposals = [...(parsed.records ?? [])].sort((a, b) => {
+    const depth = (record) =>
+      String(record?.group_path ?? "")
+        .split(".")
+        .filter(Boolean).length;
+    return depth(a) - depth(b);
+  });
+
+  for (const proposed of proposals) {
     const groupPath =
       !proposed.group_path || proposed.group_path === ROOT_GROUP_PATH
         ? ""
@@ -65,10 +116,17 @@ export async function mergeExtractionIntoStore(tx, params) {
       ([fieldKey, cell]) => cell && typeof cell === "object" && allowedKeys.has(fieldKey)
     );
     let record = null;
+    const proposedRef = normalizeRecordRef(proposed.ref);
+    const proposedParent = normalizeRecordRef(proposed.parent_record_ref);
 
-    if (proposed.ref && byId.has(proposed.ref)) {
-      record = byId.get(proposed.ref);
-    } else {
+    if (proposedRef && byId.has(proposedRef)) {
+      const hit = byId.get(proposedRef);
+      if ((hit.groupPath || "") === groupPath) record = hit;
+    }
+    if (!record && proposedRef && tempToId.has(proposedRef)) {
+      record = byId.get(tempToId.get(proposedRef)) ?? null;
+    }
+    if (!record) {
       const identityKeys = groupIdentityFor(section, groupPath);
       if (identityKeys.length) {
         record =
@@ -78,17 +136,40 @@ export async function mergeExtractionIntoStore(tx, params) {
               recordMatchesIdentity(r, proposed.fields ?? {}, identityKeys)
           ) ?? null;
       }
+      if (!record) {
+        record = findSingletonRecord(
+          section,
+          existingRecords,
+          groupPath,
+          resolveParentRecordId({
+            parentRef: proposedParent,
+            groupPath,
+            byId,
+            tempToId,
+            batchParentsByPath,
+          })
+        );
+      }
     }
 
     if (!record && fieldEntries.length === 0) continue;
 
     if (!record) {
+      const parentRecordId = resolveParentRecordId({
+        parentRef: proposedParent,
+        groupPath,
+        byId,
+        tempToId,
+        batchParentsByPath,
+      });
+      if (groupPath.includes(".") && !parentRecordId) continue;
+
       record = await tx.sectionRecord.create({
         data: {
           projectId,
           sectionKey: section.key,
           groupPath,
-          parentRecordId: proposed.parent_record_ref ?? null,
+          parentRecordId,
           sortOrder: sortOrder++,
           origin: "AI",
         },
@@ -97,6 +178,13 @@ export async function mergeExtractionIntoStore(tx, params) {
       existingRecords.push(record);
       byId.set(record.id, record);
     }
+
+    if (!record) continue;
+
+    if (proposedRef) tempToId.set(proposedRef, record.id);
+    tempToId.set(record.id, record.id);
+    batchParentsByPath.set(groupPath, record.id);
+    pendingParents.push({ record, proposedParent, groupPath });
 
     for (const [fieldKey, cell] of fieldEntries) {
 
@@ -227,6 +315,23 @@ export async function mergeExtractionIntoStore(tx, params) {
         });
       }
     }
+  }
+
+  for (const pending of pendingParents) {
+    const parentRecordId = resolveParentRecordId({
+      parentRef: pending.proposedParent,
+      groupPath: pending.groupPath,
+      byId,
+      tempToId,
+      batchParentsByPath,
+    });
+    if (!pending.groupPath.includes(".")) continue;
+    if (!parentRecordId || pending.record.parentRecordId === parentRecordId) continue;
+    await tx.sectionRecord.update({
+      where: { id: pending.record.id },
+      data: { parentRecordId },
+    });
+    pending.record.parentRecordId = parentRecordId;
   }
 
   if (wrote && (locked || sectionState.status === "NOT_STARTED")) {

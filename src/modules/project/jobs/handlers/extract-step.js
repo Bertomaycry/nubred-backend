@@ -1,12 +1,25 @@
 import { loadTenantContext } from "../../../../lib/tenant-context.js";
-import { loadMasterFiltersForSection } from "../../../master-filter/load-section.js";
+import {
+  loadMasterFiltersForSection,
+  selectMasterFilterForPart,
+} from "../../../master-filter/load-section.js";
 import { loadEnabledModules } from "../../../../middlewares/tenant.middleware.js";
 import { getUserFilterContent } from "../../filter/project-section-filter.js";
-import { composeExtractionPrompt } from "../../prompt/compose.js";
-import { getSectionPromptPrefix, modelForStep } from "../../llm/section-cache.js";
+import {
+  composeExtractionPrompt,
+  composeSharedExtractionRules,
+} from "../../prompt/compose.js";
+import { modelForSection } from "../../llm/section-cache.js";
+import { providerName } from "../../llm/provider.js";
+import { recordEvalCall } from "../../llm/eval-hook.js";
+import { recordBillableCall } from "../../llm/usage.js";
 import { ensureProvider } from "../../llm/provider.js";
 import { getSection } from "../../sections/registry.js";
-import { buildUpstreamContext } from "../../extraction/upstream-context.js";
+import { extractionPlanFor } from "../../sections/make-section.js";
+import {
+  buildExistingRecordContext,
+  buildUpstreamContext,
+} from "../../extraction/upstream-context.js";
 import { mergeExtractionIntoStore } from "../../extraction/merge.js";
 import { contractOnlyDecision } from "../../extraction/plan-run.js";
 import { advanceExtractionRun } from "../../extraction/chain.js";
@@ -20,6 +33,24 @@ import { cascadeRootKey } from "../../sections/dependents.js";
 import {
   ensureSectionState,
 } from "../../field-store/repository.js";
+import { walkFields } from "../../sections/field-tree/traverse.js";
+import {
+  coerceExtractionOutput,
+  completeExtractionFields,
+} from "../../extraction/coerce-output.js";
+
+function countFoundFields(data) {
+  const records = Array.isArray(data?.records) ? data.records : [];
+  let fieldsSaved = 0;
+  for (const record of records) {
+    for (const cell of Object.values(record?.fields ?? {})) {
+      if (cell && typeof cell === "object" && cell.status === "found" && cell.value != null) {
+        fieldsSaved += 1;
+      }
+    }
+  }
+  return { recordsReturned: records.length, fieldsSaved };
+}
 
 function formatDocumentText(document) {
   const pages = document.pages ?? [];
@@ -79,6 +110,24 @@ export async function handleExtractStep(job) {
     return;
   }
 
+  if (!document.triagedAt) {
+    if (document.failureReason) {
+      await db.extractionStep.update({
+        where: { id: step.id },
+        data: {
+          status: "FAILED",
+          error: userFacingStepError(document.failureReason) ?? MODEL_UNAVAILABLE_MESSAGE,
+        },
+      });
+      await bumpProgress(db, extractionRunId, job);
+      return;
+    }
+    throw Object.assign(new Error("Waiting for document triage."), {
+      code: "WAITING",
+      retryAfterMs: 5000,
+    });
+  }
+
   const contractDecision = contractOnlyDecision(section, document);
   if (contractDecision === "skip") {
     await db.extractionStep.update({
@@ -108,12 +157,21 @@ export async function handleExtractStep(job) {
   const enabledModules = await loadEnabledModules(job.tenantId);
   const master = await loadMasterFiltersForSection(section.key);
   const userFilter = await getUserFilterContent(db, step.projectId, section.key);
-  const prefix = getSectionPromptPrefix(section.key, master.content, master.hash);
-  const prompt = composeExtractionPrompt({
-    masterContent: prefix.content,
-    masterHash: master.hash,
-    userFilterText: userFilter.text,
-  });
+  const plan = extractionPlanFor(section);
+  const part = plan.parts?.[step.partIndex] ?? null;
+  const masterContent = selectMasterFilterForPart(
+    master.content,
+    part?.sourcePartKeys ?? part?.key
+  );
+  const masterHash = part ? `${master.hash}:${part.key}` : master.hash;
+  const claude = providerName() === "claude";
+  const prompt = claude
+    ? composeSharedExtractionRules()
+    : composeExtractionPrompt({
+        masterContent,
+        masterHash,
+        userFilterText: userFilter.text,
+      });
 
   const upstream = await buildUpstreamContext(
     db,
@@ -122,82 +180,177 @@ export async function handleExtractStep(job) {
     enabledSectionKeys(enabledModules)
   );
 
-  const existingRecords = await db.sectionRecord.findMany({
-    where: { projectId: step.projectId, sectionKey: section.key, deletedAt: null },
-    select: { id: true, groupPath: true },
-    take: 200,
-  });
+  const existingRecords = await buildExistingRecordContext(db, step.projectId, section);
 
   const schema =
-    section.extractionSchemas?.[step.partIndex] ?? section.schema;
+    plan.schemas?.[step.partIndex] ?? section.schema;
 
-  const userContent = [
-    `Extract section "${section.label}" from document: ${document.originalFilename}`,
+  const documentBlock = `### Document: ${document.originalFilename}\n${formatDocumentText(document)}`;
+  const taskLines = [
+    `Extract section "${section.label}" from the document.`,
+    part ? `Extract only this part: ${part.label} (${part.key}).` : null,
+    claude ? "## Master filters" : null,
+    claude ? masterContent || "(No master filters uploaded for this section yet.)" : null,
+    claude && userFilter.text?.trim()
+      ? `## Project user filter\nWhen the project user filter below conflicts with master filters, follow the user filter.\n\n${userFilter.text.trim()}`
+      : null,
     "### Upstream context (record ids + identity fields)",
     upstream || "(none)",
     "### Existing records in this section",
-    JSON.stringify(existingRecords),
-    "### Document",
-    formatDocumentText(document),
-  ].join("\n\n");
+    existingRecords,
+  ];
+  const userContent = claude
+    ? taskLines.filter(Boolean).join("\n\n")
+    : [...taskLines, documentBlock].filter(Boolean).join("\n\n");
 
   const provider = await ensureProvider();
-  const modelId =
-    section.key === "contract" ? modelForStep("contract") : modelForStep("extract");
+  const modelId = modelForSection(section.key);
+  const contextText = [
+    upstream || "(none)",
+    "### Existing records in this section",
+    existingRecords,
+  ].join("\n\n");
 
   const started = Date.now();
-  const result = await provider.extract({
-    systemPrompt: prompt.content,
-    promptHash: prompt.hash,
-    userContent,
-    schema,
-    modelId,
-  });
+  let result;
+  try {
+    result = await provider.extract({
+      systemPrompt: prompt.content,
+      promptHash: prompt.hash,
+      userContent,
+      schema,
+      modelId,
+      ...(claude ? { cacheDocument: documentBlock } : {}),
+    });
+  } catch (err) {
+    const meta = err.eval ?? {};
+    await recordEvalCall({
+      runId: extractionRunId,
+      stepId: step.id,
+      projectId: step.projectId,
+      tenantId: job.tenantId,
+      kind: "extract",
+      sectionKey: section.key,
+      partIndex: step.partIndex,
+      documentName: document.originalFilename,
+      modelId: meta.modelId ?? modelId,
+      durationMs: Date.now() - started,
+      inputTokens: meta.usage?.inputTokens ?? 0,
+      outputTokens: meta.usage?.outputTokens ?? 0,
+      cacheReadTokens: meta.usage?.cachedInputTokens ?? 0,
+      cacheWriteTokens: meta.usage?.cacheCreationTokens ?? 0,
+      finishReason: meta.finishReason ?? null,
+      promptHash: prompt.hash,
+      promptContent: prompt.content,
+      upstream: contextText,
+      rawOutput: meta.rawText ?? null,
+      recordsReturned: 0,
+      fieldsSaved: 0,
+      error: err.message,
+      status: "FAILED",
+    });
+    throw err;
+  }
   const durationMs = Date.now() - started;
 
-  const parsed = schema.safeParse(result.data);
+  const actor = await db.extractionRun.findUnique({
+    where: { id: extractionRunId },
+    select: { triggeredById: true },
+  });
+  await recordBillableCall({
+    tenantId: job.tenantId,
+    tenantUserId: actor?.triggeredById,
+    moduleId: section.key,
+    promptTokens: result.usage?.inputTokens,
+    completionTokens: result.usage?.outputTokens,
+    requestId: `extract:${step.id}:${job.attempts ?? 0}`,
+  });
+
+  const partNodes = part?.nodes ?? section.fieldTree.children;
+  const fieldKeys = [
+    ...new Set(walkFields(partNodes, { includeDerived: false }).map((field) => field.key)),
+  ];
+  const data = completeExtractionFields(coerceExtractionOutput(result.data), fieldKeys);
+  const parsed = schema.safeParse(data);
+  const counts = countFoundFields(data);
   const sectionState = await ensureSectionState(db, step.projectId, section.key);
 
-  await db.$transaction(async (tx) => {
-    const stored = parsed.success
-      ? await mergeExtractionIntoStore(tx, {
+  let mergeError = null;
+  try {
+    await db.$transaction(async (tx) => {
+      if (parsed.success) {
+        await mergeExtractionIntoStore(tx, {
           projectId: step.projectId,
           section,
           sectionState,
           document,
           parsed: parsed.data,
           runStepId: step.id,
-        })
-      : false;
+        });
+      }
 
-    await tx.extractionStep.update({
-      where: { id: step.id },
-      data: {
-        status: parsed.success ? "SUCCEEDED" : "FAILED",
-        masterFilterIds: master.ids,
-        masterHash: master.hash,
-        userFilterVersion: userFilter.version,
-        modelId: result.modelId,
-        inputTokens: result.usage?.inputTokens ?? 0,
-        outputTokens: result.usage?.outputTokens ?? 0,
-        durationMs,
-        error: parsed.success
-          ? null
-          : userFacingStepError(`Schema validation failed: ${parsed.error.message}`),
-      },
+      await tx.extractionStep.update({
+        where: { id: step.id },
+        data: {
+          status: parsed.success ? "SUCCEEDED" : "FAILED",
+          masterFilterIds: master.ids,
+          masterHash: master.hash,
+          userFilterVersion: userFilter.version,
+          modelId: result.modelId,
+          inputTokens: result.usage?.inputTokens ?? 0,
+          outputTokens: result.usage?.outputTokens ?? 0,
+          durationMs,
+          error: parsed.success
+            ? null
+            : userFacingStepError(`Schema validation failed: ${parsed.error.message}`),
+        },
+      });
+
+      await tx.sectionState.update({
+        where: { projectId_sectionKey: { projectId: step.projectId, sectionKey: section.key } },
+        data: {
+          ...(parsed.success
+            ? { status: sectionState.status === "CONFIRMED" ? "TO_REVIEW" : "EXTRACTING" }
+            : {}),
+          lastRunId: extractionRunId,
+        },
+      });
     });
+  } catch (err) {
+    mergeError = err;
+  }
 
-    await tx.sectionState.update({
-      where: { projectId_sectionKey: { projectId: step.projectId, sectionKey: section.key } },
-      data: {
-        ...(parsed.success && stored
-          ? { status: sectionState.status === "CONFIRMED" ? "TO_REVIEW" : "EXTRACTING" }
-          : {}),
-        lastRunId: extractionRunId,
-      },
-    });
-
+  await recordEvalCall({
+    runId: extractionRunId,
+    stepId: step.id,
+    projectId: step.projectId,
+    tenantId: job.tenantId,
+    kind: "extract",
+    sectionKey: section.key,
+    partIndex: step.partIndex,
+    documentName: document.originalFilename,
+    modelId: result.modelId,
+    durationMs,
+    inputTokens: result.usage?.inputTokens ?? 0,
+    outputTokens: result.usage?.outputTokens ?? 0,
+    cacheReadTokens: result.usage?.cachedInputTokens ?? 0,
+    cacheWriteTokens: result.usage?.cacheCreationTokens ?? 0,
+    finishReason: result.finishReason ?? null,
+    promptHash: prompt.hash,
+    promptContent: prompt.content,
+    upstream: contextText,
+    rawOutput: result.rawText ?? null,
+    recordsReturned: counts.recordsReturned,
+    fieldsSaved: parsed.success && !mergeError ? counts.fieldsSaved : 0,
+    error: mergeError
+      ? mergeError.message
+      : parsed.success
+        ? null
+        : parsed.error.message,
+    status: parsed.success && !mergeError ? "SUCCEEDED" : "FAILED",
   });
+
+  if (mergeError) throw mergeError;
 
   await db.extractionRun.update({
     where: { id: extractionRunId },

@@ -34,14 +34,19 @@ export class MockProvider extends LLMProvider {
       }
       return {
         data: parsed.data,
+        rawText: JSON.stringify(parsed.data),
+        finishReason: "STOP",
         usage: { inputTokens: 100, outputTokens: 50 },
         promptHash,
         modelId: "mock",
       };
     }
 
+    const data = buildNullObject(schema);
     return {
-      data: buildNullObject(schema),
+      data,
+      rawText: JSON.stringify(data),
+      finishReason: "STOP",
       usage: { inputTokens: 0, outputTokens: 0 },
       promptHash,
       modelId: "mock",

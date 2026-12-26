@@ -1,4 +1,8 @@
-import { contractOnlyDecision, isContractDocument } from "../../src/modules/project/extraction/plan-run.js";
+import {
+  contractOnlyDecision,
+  isContractDocument,
+  relevantKeysForPlanning,
+} from "../../src/modules/project/extraction/plan-run.js";
 import { MODEL_UNAVAILABLE_MESSAGE } from "../../src/modules/project/extraction/failure-message.js";
 
 const contractSection = { contractOnly: true };
@@ -41,6 +45,19 @@ describe("isContractDocument", () => {
         failureReason: MODEL_UNAVAILABLE_MESSAGE,
       })
     ).toBe("unclassified");
+  });
+
+  test("a contract file keeps the contract section when triage left it out", () => {
+    expect(
+      relevantKeysForPlanning({
+        detectedType: "CONTRACT",
+        relevantSections: ["genotype"],
+      })
+    ).toEqual([]);
+  });
+
+  test("an empty triage list still means every section", () => {
+    expect(relevantKeysForPlanning({ detectedType: "CONTRACT", relevantSections: [] })).toEqual([]);
   });
 
   test("non-contract sections are never skipped by this check", () => {

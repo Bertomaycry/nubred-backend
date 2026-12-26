@@ -223,7 +223,7 @@ export const completeUpload = asyncHandler(async (req, res) => {
       type: JOB_TYPES.EXTRACT_TEXT,
       tenantId: req.tenant.id,
       projectId: document.projectId,
-      payload: { documentId: document.id },
+      payload: { documentId: document.id, tenantUserId: req.tenantUser?.id ?? null },
     });
   } catch (error) {
     await req.db.document.update({

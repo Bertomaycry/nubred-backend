@@ -10,14 +10,10 @@
  * a side effect of all other section analyses. The UI tab is added when the
  * frontend is ready."
  */
+import { fieldStoreBlockingRules } from "../_shared/generic.rules.js";
+
 export const chronologyRules = {
-  blocking: [
-    {
-      id: "unresolved_conflicts",
-      type: "NO_CONFLICTS",
-      message: "All Conflicting event dates must be resolved before confirming.",
-    },
-  ],
+  blocking: [...fieldStoreBlockingRules],
 
   warnings: [
     {

@@ -17,9 +17,9 @@ export function isChatIntent(value) {
  * Infer intent when the frontend omits it.
  * Resolve-conflict and missing-part entry points should still send intent explicitly.
  */
-export function inferChatIntent({ message, fieldPath, documentIds, value }) {
+export function inferChatIntent({ message, fieldPath, recordId, fieldKey, documentIds, value }) {
   if (Array.isArray(documentIds) && documentIds.length > 0) return "fill_missing";
-  if (value !== undefined && fieldPath) return "apply_change";
+  if (value !== undefined && (fieldPath || (recordId && fieldKey))) return "apply_change";
 
   const text = String(message ?? "").toLowerCase();
   if (fieldPath && /conflict/i.test(text)) return "resolve_conflict";

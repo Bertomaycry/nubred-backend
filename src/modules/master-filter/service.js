@@ -12,6 +12,7 @@ import {
 } from "./upload-policy.js";
 import { extractFilterText } from "./extract.js";
 import { platformBucketName } from "./platform-bucket.js";
+import { syncProjectUserFilters } from "./project-user-filters.js";
 import { canWithdrawSuggestion } from "./access.js";
 import {
   uploadedByAdmin,
@@ -150,14 +151,21 @@ async function countBySection(prisma) {
   }));
 }
 
+async function syncProjectFilters(overrides) {
+  const { prisma, storage } = depsOf(overrides);
+  await syncProjectUserFilters(prisma, await storage());
+}
+
 export async function listSectionSummaries(overrides = {}) {
   const { prisma } = depsOf(overrides);
+  await syncProjectFilters(overrides);
   return countBySection(prisma);
 }
 
 export async function getSectionDetail(sectionKey, currentUserId, overrides = {}) {
   const { prisma } = depsOf(overrides);
   const section = sectionOrThrow(sectionKey);
+  await syncProjectFilters(overrides);
 
   const [summaries, masterRows, userRows] = await Promise.all([
     countBySection(prisma),
@@ -210,10 +218,17 @@ export async function getMasterFilterById(filterId, currentUserId, overrides = {
 
 export async function getUserFilterById(userFilterId, currentUserId, overrides = {}) {
   const { prisma } = depsOf(overrides);
-  const row = await prisma.userFilter.findUnique({
+  let row = await prisma.userFilter.findUnique({
     where: { id: userFilterId },
     include: { tenant: { select: { id: true, name: true } } },
   });
+  if (!row) {
+    await syncProjectFilters(overrides);
+    row = await prisma.userFilter.findUnique({
+      where: { id: userFilterId },
+      include: { tenant: { select: { id: true, name: true } } },
+    });
+  }
   if (!row) throw notFound("suggestion");
   const users = await loadUsers(prisma, [row.submittedByUserId]);
   return serializeUserFilter(

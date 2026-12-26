@@ -1,3 +1,5 @@
+import { fieldStoreBlockingRules } from "../_shared/generic.rules.js";
+
 /**
  * Confirmation blocking rules for the Protocol section.
  * Source spec: Doc F, Section — Protocols & Observations: "How VM confirms"
@@ -7,6 +9,7 @@
  */
 export const protocolRules = {
   blocking: [
+    ...fieldStoreBlockingRules,
     {
       id: "protocol_missing_parameters",
       type: "CUSTOM",
@@ -28,11 +31,6 @@ export const protocolRules = {
       check({ extraction }) {
         return extraction?.protocols?.some((p) => !p.linked_phase) ?? false;
       },
-    },
-    {
-      id: "unresolved_conflicts",
-      type: "NO_CONFLICTS",
-      message: "All Conflicting fields must be resolved before confirming.",
     },
   ],
 

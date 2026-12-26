@@ -10,7 +10,7 @@ export const genotypeFieldTree = {
       label: "Species information",
       children: [
         field({ key: "species_name", label: "Species name", type: "string" }),
-        field({ key: "latin_name", label: "Latin name", type: "string", combo: "species" }),
+        field({ key: "latin_name", label: "Latin name", type: "string" }),
       ],
     }),
     group({
@@ -35,7 +35,7 @@ export const genotypeFieldTree = {
         field({
           key: "other_names_or_codes",
           label: "Other names or codes",
-          type: "list",
+          type: "string",
           derive: { from: ["existing_genotype"], fn: "copyGenotypeAliases" },
           combo: "names",
         }),
@@ -43,7 +43,7 @@ export const genotypeFieldTree = {
           key: "type",
           label: "Type",
           type: "option",
-          options: ["Reference", "Candidate"],
+          options: ["Reference", "Subject"],
         }),
       ],
     }),

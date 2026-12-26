@@ -17,6 +17,7 @@ import {
   serializeClientListItem,
 } from "../modules/client/serialize.js";
 import { loadTenantUsage } from "../modules/client/usage.js";
+import { getTenantDb } from "../lib/tenant-prisma.js";
 
 const NOT_FOUND = "Client not found";
 const DEFAULT_LIMIT = 6;
@@ -145,11 +146,14 @@ async function loadReadyTenant(id) {
 // @access  Private/Admin
 export const getClient = asyncHandler(async (req, res) => {
   const tenant = await loadReadyTenant(req.params.id);
-  const usage = await loadTenantUsage(prisma, tenant.id);
+  const [usage, projectCount] = await Promise.all([
+    loadTenantUsage(prisma, tenant.id),
+    getTenantDb(tenant).project.count(),
+  ]);
 
   res.status(200).json({
     success: true,
-    data: serializeClientDetail(tenant, usage),
+    data: serializeClientDetail(tenant, usage, projectCount),
   });
 });
 

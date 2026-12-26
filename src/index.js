@@ -41,7 +41,7 @@ connectDB()
     } catch (error) {
       console.error(`❌ LLM provider init failed: ${error.message}`);
       console.error(
-        "   Set NUBRED_LLM_PROVIDER=mock without a Gemini key, or set GEMINI_API_KEY.",
+        "   Set ANTHROPIC_API_KEY, or NUBRED_LLM_PROVIDER=gemini with GEMINI_API_KEY, or mock.",
       );
     }
 

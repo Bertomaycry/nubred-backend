@@ -44,6 +44,7 @@
  * @property {(FieldDef|GroupDef)[]} children
  * @property {string[]} [contextFields]
  * @property {{ key: string, label: string, nodes: (FieldDef|GroupDef)[] }[]} [extractionParts]
+ * @property {{ key: string, label: string, sourcePartKeys?: string[], nodes: (FieldDef|GroupDef)[] }[]} [claudeExtractionParts]
  */
 
 export const FIELD_STATUS = ["found", "not_found", "not_applicable"];

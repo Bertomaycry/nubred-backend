@@ -1,12 +1,12 @@
 import { enqueueJob } from "../jobs/enqueue.js";
 import { JOB_TYPES } from "../jobs/types.js";
 
-export async function enqueueTriageDocument({ tenantId, projectId, documentId }) {
+export async function enqueueTriageDocument({ tenantId, projectId, documentId, tenantUserId = null }) {
   return enqueueJob({
     type: JOB_TYPES.TRIAGE_DOCUMENT,
     tenantId,
     projectId,
-    payload: { documentId },
+    payload: { documentId, tenantUserId },
   });
 }
 

@@ -4,13 +4,16 @@ import {
   chooseCandidate,
   editField,
   gapField,
+  softDeleteRecordTree,
+  undoField,
 } from "../field-store/actions.js";
 import { ensureSectionState } from "../field-store/repository.js";
+import { markUpstreamChanged } from "../extraction/derive-engine.js";
 import { listGroups, walkFields } from "../sections/field-tree/traverse.js";
 import { requireSectionKey } from "./load.js";
 import { getSectionReview } from "./get-section.js";
 
-const ACTIONS = new Set(["accept", "edit", "gap", "choose", "undo"]);
+const ACTIONS = new Set(["accept", "edit", "gap", "choose", "undo", "delete"]);
 const WRITE_WITHOUT_RECORD = new Set(["edit", "gap"]);
 export const MAX_BATCH_ACTIONS = 500;
 const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
@@ -20,22 +23,25 @@ function badRequest(message) {
 }
 
 /**
- * Single record for a non-repeatable group (or the root, groupPath "").
- * Repeatable groups need a create-record endpoint first.
+ * Record for a groupPath when the client has no recordId yet.
+ * Non-repeatable groups reuse the one row. A repeatable group creates a row.
+ * Repeatable creates in one batch share that new row.
  */
 async function resolveGroupRecord(
   tx,
-  { projectId, section, groupPath, parentRecordId, fieldKey }
+  { projectId, section, groupPath, parentRecordId, fieldKey },
+  createdRepeatable
 ) {
   const groups = listGroups(section.fieldTree.children);
+  const group = groupPath === "" ? null : groups.find((g) => g.path === groupPath);
+  if (groupPath !== "" && !group) {
+    throw badRequest(`Unknown groupPath "${groupPath}" for this section.`);
+  }
+  if (!parentRecordId && groupPath.includes(".")) {
+    const parentPath = groupPath.slice(0, groupPath.lastIndexOf("."));
+    parentRecordId = createdRepeatable.get(`latest:${parentPath}`) ?? null;
+  }
   if (groupPath !== "") {
-    const group = groups.find((g) => g.path === groupPath);
-    if (!group) throw badRequest(`Unknown groupPath "${groupPath}" for this section.`);
-    if (group.repeatable) {
-      throw badRequest(
-        `"${groupPath}" is a repeatable group. Send a recordId for an existing record.`
-      );
-    }
     const repeatableAncestor = groups.some(
       (g) => g.repeatable && groupPath.startsWith(`${g.path}.`)
     );
@@ -53,6 +59,21 @@ async function resolveGroupRecord(
     if (!parent) throw badRequest("parentRecordId is not a record in this section.");
   }
 
+  if (group?.repeatable) {
+    const key = `${groupPath}\0${parentRecordId ?? ""}`;
+    const cached = createdRepeatable.get(key);
+    if (cached) return cached;
+    const created = await addRecord(tx, {
+      projectId,
+      sectionKey: section.key,
+      groupPath,
+      parentRecordId: parentRecordId ?? null,
+    });
+    createdRepeatable.set(key, created.id);
+    createdRepeatable.set(`latest:${groupPath}`, created.id);
+    return created.id;
+  }
+
   const existing = await tx.sectionRecord.findFirst({
     where: {
       projectId,
@@ -63,7 +84,10 @@ async function resolveGroupRecord(
     },
     orderBy: { sortOrder: "asc" },
   });
-  if (existing) return existing.id;
+  if (existing) {
+    createdRepeatable.set(`latest:${groupPath}`, existing.id);
+    return existing.id;
+  }
 
   const created = await addRecord(tx, {
     projectId,
@@ -71,6 +95,7 @@ async function resolveGroupRecord(
     groupPath,
     parentRecordId: parentRecordId ?? null,
   });
+  createdRepeatable.set(`latest:${groupPath}`, created.id);
   return created.id;
 }
 
@@ -82,6 +107,19 @@ function requireFieldInGroup(section, groupPath, fieldKey) {
     throw badRequest(`Unknown fieldKey "${fieldKey}" for groupPath "${groupPath}".`);
   }
   if (known.derive) throw badRequest(`"${fieldKey}" is read-only.`);
+}
+
+async function deleteRepeatableRecord(tx, { projectId, section, recordId }) {
+  const record = await tx.sectionRecord.findFirst({
+    where: { id: recordId, projectId, sectionKey: section.key, deletedAt: null },
+    select: { id: true, groupPath: true },
+  });
+  if (!record) throw badRequest("recordId is not a record in this section.");
+  const group = listGroups(section.fieldTree.children).find((item) => item.path === record.groupPath);
+  if (!group?.repeatable) {
+    throw badRequest("Only a repeatable group row can be deleted.");
+  }
+  await softDeleteRecordTree(tx, record.id);
 }
 
 async function requireRecordInSection(tx, { projectId, sectionKey, recordId }) {
@@ -96,7 +134,7 @@ async function requireRecordInSection(tx, { projectId, sectionKey, recordId }) {
  * Apply one action inside a transaction. Returns true when it stored a value
  * or a gap, so a NOT_STARTED section moves to TO_REVIEW.
  */
-async function applyAction(tx, { projectId, section, userId }, body) {
+async function applyAction(tx, { projectId, section, userId, createdRepeatable }, body) {
   const action = body?.action;
   if (!ACTIONS.has(action)) throw badRequest(`Unknown field action "${action}".`);
 
@@ -104,6 +142,16 @@ async function applyAction(tx, { projectId, section, userId }, body) {
     if (!body?.candidateId) throw badRequest("candidateId is required for choose.");
     await chooseCandidate(tx, { candidateId: body.candidateId, userId });
     return false;
+  }
+
+  if (action === "delete") {
+    if (!body?.recordId) throw badRequest("recordId is required for delete.");
+    await deleteRepeatableRecord(tx, {
+      projectId,
+      section,
+      recordId: body.recordId,
+    });
+    return true;
   }
 
   const fieldKey = body?.fieldKey;
@@ -115,13 +163,17 @@ async function applyAction(tx, { projectId, section, userId }, body) {
     if (!WRITE_WITHOUT_RECORD.has(action) || typeof body?.groupPath !== "string") {
       throw badRequest("recordId and fieldKey are required.");
     }
-    recordId = await resolveGroupRecord(tx, {
-      projectId,
-      section,
-      groupPath: body.groupPath,
-      parentRecordId: body.parentRecordId ?? null,
-      fieldKey,
-    });
+    recordId = await resolveGroupRecord(
+      tx,
+      {
+        projectId,
+        section,
+        groupPath: body.groupPath,
+        parentRecordId: body.parentRecordId ?? null,
+        fieldKey,
+      },
+      createdRepeatable
+    );
   } else {
     await requireRecordInSection(tx, { projectId, sectionKey: section.key, recordId });
   }
@@ -147,10 +199,7 @@ async function applyAction(tx, { projectId, section, userId }, body) {
       wrote = true;
       break;
     case "undo":
-      await tx.fieldValue.update({
-        where: { recordId_fieldKey: { recordId, fieldKey } },
-        data: { review: "PENDING", reviewedById: null, reviewedAt: null },
-      });
+      await undoField(tx, { recordId, fieldKey });
       break;
     default:
       break;
@@ -184,13 +233,15 @@ export async function applyFieldPatch(db, projectId, sectionKey, body, userId) {
   }
 
   await ensureSectionState(db, projectId, section.key);
-  const ctx = { projectId, section, userId };
+  const ctx = { projectId, section, userId, createdRepeatable: new Map() };
 
   await db.$transaction(async (tx) => {
     let wrote = false;
+    let deleted = false;
     for (const [index, action] of actions.entries()) {
       try {
         wrote = (await applyAction(tx, ctx, action)) || wrote;
+        if (action?.action === "delete") deleted = true;
       } catch (error) {
         throw actionFailure(error, batch ? index : null);
       }
@@ -200,6 +251,15 @@ export async function applyFieldPatch(db, projectId, sectionKey, body, userId) {
         where: { projectId, sectionKey: section.key, status: "NOT_STARTED" },
         data: { status: "TO_REVIEW" },
       });
+    }
+    if (deleted) {
+      const reopened = await tx.sectionState.updateMany({
+        where: { projectId, sectionKey: section.key, status: "CONFIRMED" },
+        data: { status: "TO_REVIEW", confirmedAt: null, confirmedById: null },
+      });
+      if (reopened.count > 0) {
+        await markUpstreamChanged(tx, projectId, section.key);
+      }
     }
   }, TRANSACTION_OPTIONS);
 

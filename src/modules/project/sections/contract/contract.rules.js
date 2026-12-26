@@ -14,6 +14,8 @@
  * Warning rules allow confirmation but log the acknowledgement.
  */
 
+import { fieldStoreBlockingRules } from "../_shared/generic.rules.js";
+
 export const contractRules = {
   /**
    * Rules that BLOCK confirmation until resolved.
@@ -21,6 +23,7 @@ export const contractRules = {
    * by the review API; it does not need to be repeated per section.
    */
   blocking: [
+    ...fieldStoreBlockingRules,
     {
       id: "missing_required_extraction_fields",
       type: "CUSTOM",

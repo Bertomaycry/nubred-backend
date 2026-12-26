@@ -28,6 +28,7 @@ export function computeChipCounts(section, fields) {
       counts.readOnly += 1;
       continue;
     }
+    if (!countsTowardChips(row)) continue;
     counts.all += 1;
     switch (row.badge) {
       case "VALID":
@@ -51,8 +52,15 @@ export function computeChipCounts(section, fields) {
   }
 
   const requiredMissing = fields.filter(
-    (f) => f.required && f.badge === "MISSING"
+    (f) => f.required && f.badge === "MISSING" && countsTowardChips(f)
   ).length;
 
   return { chipCounts: counts, requiredMissing };
+}
+
+/** Placeholder rows and not-applicable fields stay visible, but they are not Missing chips. */
+export function countsTowardChips(row) {
+  if (row?.placeholder) return false;
+  if (row?.review === "GAP") return true;
+  return row?.status !== "NOT_APPLICABLE";
 }

@@ -1,3 +1,4 @@
+import { countPendingReviews } from "../sections/_shared/generic.rules.js";
 import { flattenConfidences, getAtPath } from "./path.js";
 
 /**
@@ -15,6 +16,7 @@ export function evaluateSectionRules(rules, ctx) {
     reviewState,
     chipCounts: ctx.chipCounts ?? {},
     requiredMissing: ctx.requiredMissing ?? 0,
+    reviewCounts: countPendingReviews(extraction),
   };
 
   const blocking = [];

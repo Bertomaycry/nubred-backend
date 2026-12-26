@@ -40,7 +40,7 @@ export async function requireSucceededDraft(db, projectId, sectionKey) {
     id: `${projectId}:${sectionKey}`,
     sectionKey,
     status: "SUCCEEDED",
-    payload: recordsToPayload(records),
+    payload: recordsToPayload(records, getSection(sectionKey)),
     fieldMeta: {},
     reviewState: {},
   };

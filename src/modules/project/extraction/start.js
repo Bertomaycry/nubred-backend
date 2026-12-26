@@ -1,5 +1,5 @@
 import { pipelineDocumentWhere } from "./corpus.js";
-import { planExtractionSteps } from "./plan-run.js";
+import { planExtractionSteps, relevantKeysForPlanning } from "./plan-run.js";
 import { documentUnprocessed, sortDocumentsForPipeline } from "./document-order.js";
 import { advanceExtractionRun, enqueueDeriveSections } from "./chain.js";
 import { enabledSectionKeys } from "../access/section-modules.js";
@@ -12,6 +12,7 @@ export async function startExtractionRun({
   db,
   projectId,
   tenantId,
+  tenantUserId = null,
   enabledModules,
   scope = "full",
   sectionKey = null,
@@ -56,10 +57,7 @@ export async function startExtractionRun({
   const documentIds = sorted.map((d) => d.id);
 
   const relevantByDoc = new Map(
-    sorted.map((d) => [
-      d.id,
-      Array.isArray(d.relevantSections) ? d.relevantSections : [],
-    ])
+    sorted.map((d) => [d.id, relevantKeysForPlanning(d)])
   );
 
   let steps = planExtractionSteps({
@@ -95,12 +93,13 @@ export async function startExtractionRun({
     const created = await tx.extractionRun.create({
       data: {
         projectId,
+        triggeredById: tenantUserId,
         status: "QUEUED",
         scope,
         documentIds,
         stepsTotal: steps.length,
         stepsDone: 0,
-        provider: (process.env.NUBRED_LLM_PROVIDER ?? "gemini").trim().toLowerCase(),
+        provider: (process.env.NUBRED_LLM_PROVIDER ?? "claude").trim().toLowerCase(),
         inputTokens: 0,
         outputTokens: 0,
       },
