@@ -1,9 +1,12 @@
+import { fieldStoreBlockingRules } from "../_shared/generic.rules.js";
+
 /**
  * Confirmation blocking rules for the Genotype section.
  * Source spec: Doc F, Section 2 — Genotype: "What blocks confirmation"
  */
 export const genotypeRules = {
   blocking: [
+    ...fieldStoreBlockingRules,
     {
       id: "genotype_missing_species",
       type: "CUSTOM",
@@ -19,11 +22,6 @@ export const genotypeRules = {
         );
         return hasNoSpecies;
       },
-    },
-    {
-      id: "unresolved_conflicts",
-      type: "NO_CONFLICTS",
-      message: "All Conflicting fields must be resolved before confirming.",
     },
   ],
 

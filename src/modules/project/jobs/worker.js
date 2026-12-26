@@ -125,8 +125,9 @@ async function markCompleted(jobId) {
   });
 }
 
-async function markRetryOrDead(job, errorMessage, delayMs) {
-  const exhausted = job.attempts >= job.maxAttempts;
+async function markRetryOrDead(job, errorMessage, delayMs, opts = {}) {
+  const waiting = opts.waiting === true;
+  const exhausted = !waiting && job.attempts >= job.maxAttempts;
   const nextStatus = exhausted ? "DEAD" : "PENDING";
   const wait = delayMs ?? backoffMs(job.attempts);
 
@@ -134,6 +135,7 @@ async function markRetryOrDead(job, errorMessage, delayMs) {
     where: { id: job.id },
     data: {
       status: nextStatus,
+      ...(waiting ? { attempts: Math.max(0, job.attempts - 1) } : {}),
       lastError: errorMessage.slice(0, 4000),
       lockedAt: null,
       lockedBy: null,
@@ -167,14 +169,23 @@ export async function runJob(job) {
     await markCompleted(job.id);
   } catch (error) {
     const message = error?.message || String(error);
-    console.error(
-      `🧰 Job ${job.id} (${job.type}) failed attempt ${job.attempts}/${job.maxAttempts}: ${message}`
-    );
+    const waiting = error?.code === "WAITING";
+    const fatal = error?.code === "SCHEMA_CONSTRAINT";
+    if (!waiting) {
+      console.error(
+        `🧰 Job ${job.id} (${job.type}) failed attempt ${job.attempts}/${job.maxAttempts}: ${message}`
+      );
+    }
     const delayMs =
-      error?.code === "RATE_LIMIT" && Number.isFinite(error.retryAfterMs)
+      (waiting || error?.code === "RATE_LIMIT") && Number.isFinite(error.retryAfterMs)
         ? error.retryAfterMs
         : undefined;
-    await markRetryOrDead(job, message, delayMs);
+    await markRetryOrDead(
+      fatal ? { ...job, attempts: job.maxAttempts } : job,
+      message,
+      delayMs,
+      { waiting }
+    );
   }
 }
 

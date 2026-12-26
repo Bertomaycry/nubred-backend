@@ -3,14 +3,8 @@ import prisma from "../lib/prisma.js";
 
 dotenv.config();
 
-const SAMPLE_CONTENT = `# Master Filter — Contract — v0.10
-
-## 1. Purpose
-Extract parties, obligations, dates, and governing law from the contract corpus.
-
-## 2. Rules
-- Quote the source. Do not invent clauses.
-- Prefer signed instruments over drafts.
+const SAMPLE_CONTENT = `# Contract master filter
+Extract only the current Contract field-sheet fields. Quote the source. Do not invent clauses.
 `;
 
 async function seed() {

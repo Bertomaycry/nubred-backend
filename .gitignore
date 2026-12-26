@@ -151,3 +151,6 @@ dist
 
 # End of https://www.toptal.com/developers/gitignore/api/node
 /src/generated/prisma
+
+# Local extraction evaluation viewer. Not deployed.
+/eval/

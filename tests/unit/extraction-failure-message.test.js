@@ -33,13 +33,13 @@ describe("extraction failure messages", () => {
     expect(summary).toMatch(/temporarily unavailable/);
   });
 
-  test("a failed section message is shown and an empty success is explained", () => {
+  test("a failed section message is shown and an empty success is not an error", () => {
     const steps = [
       { sectionKey: "contract", status: "FAILED", error: "503 high demand" },
       { sectionKey: "genotype", status: "SUCCEEDED", error: null },
     ];
     expect(noticeForSection(steps, "contract", 0, "PARTIAL")).toMatch(/temporarily unavailable/);
-    expect(noticeForSection(steps, "genotype", 0, "PARTIAL")).toMatch(/no fields were saved/);
+    expect(noticeForSection(steps, "genotype", 0, "PARTIAL")).toBeNull();
     expect(noticeForSection(steps, "genotype", 4, "PARTIAL")).toBeNull();
     expect(noticeForSection(steps, "contract", 0, "RUNNING")).toBeNull();
   });

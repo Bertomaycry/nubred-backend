@@ -1,4 +1,4 @@
-import { listGroups } from "../sections/field-tree/traverse.js";
+import { fieldKeysForGroup, listGroups, walkFields } from "../sections/field-tree/traverse.js";
 import { getSection } from "../sections/registry.js";
 import { badgeForField } from "./status.js";
 
@@ -33,6 +33,7 @@ export async function ensureRootRecord(db, projectId, sectionKey) {
 }
 
 export async function listSectionRecords(db, projectId, sectionKey) {
+  await rehomeMisplacedRecords(db, projectId, getSection(sectionKey));
   return db.sectionRecord.findMany({
     where: { projectId, sectionKey, deletedAt: null },
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
@@ -47,6 +48,76 @@ export async function listSectionRecords(db, projectId, sectionKey) {
       },
     },
   });
+}
+
+/** Group that owns this field key, or null when the key is missing or ambiguous. */
+export function groupPathForField(section, fieldKey) {
+  const hits = walkFields(section.fieldTree.children, { includeDerived: true }).filter(
+    (field) => field.key === fieldKey
+  );
+  if (hits.length !== 1) return null;
+  return hits[0]._groupPath || "";
+}
+
+/**
+ * Move field values that were stored on the wrong group record.
+ * A model `ref` to the empty root row used to park grouped fields there.
+ */
+export async function rehomeMisplacedRecords(db, projectId, section) {
+  const records = await db.sectionRecord.findMany({
+    where: { projectId, sectionKey: section.key, deletedAt: null },
+    include: { fieldValues: true },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+  });
+
+  for (const record of records) {
+    const here = fieldKeysForGroup(section.fieldTree.children, record.groupPath || "");
+    const misplaced = (record.fieldValues ?? []).filter((fv) => !here.has(fv.fieldKey));
+    if (!misplaced.length) continue;
+
+    const byPath = new Map();
+    for (const fv of misplaced) {
+      const path = groupPathForField(section, fv.fieldKey);
+      if (path == null || path === (record.groupPath || "")) continue;
+      if (!byPath.has(path)) byPath.set(path, []);
+      byPath.get(path).push(fv);
+    }
+
+    for (const [path, fields] of byPath) {
+      let target = records.find(
+        (row) => row.id !== record.id && (row.groupPath || "") === path
+      );
+      if (!target) {
+        target = await db.sectionRecord.create({
+          data: {
+            projectId,
+            sectionKey: section.key,
+            groupPath: path,
+            parentRecordId: record.parentRecordId ?? null,
+            sortOrder: record.sortOrder ?? 0,
+            origin: record.origin === "VM" ? "AI" : record.origin,
+          },
+          include: { fieldValues: true },
+        });
+        records.push(target);
+      }
+
+      const taken = new Set((target.fieldValues ?? []).map((fv) => fv.fieldKey));
+      for (const fv of fields) {
+        if (taken.has(fv.fieldKey)) continue;
+        await db.fieldValue.update({
+          where: { id: fv.id },
+          data: { recordId: target.id },
+        });
+        await db.evidenceItem.updateMany({
+          where: { recordId: record.id, fieldKey: fv.fieldKey },
+          data: { recordId: target.id },
+        });
+        taken.add(fv.fieldKey);
+        target.fieldValues = [...(target.fieldValues ?? []), { ...fv, recordId: target.id }];
+      }
+    }
+  }
 }
 
 export async function loadSectionStore(db, projectId, sectionKey) {
@@ -106,6 +177,59 @@ export function groupIdentityFor(section, groupPath) {
   const groups = listGroups(section.fieldTree.children);
   const hit = groups.find((g) => g.path === groupPath || g.key === groupPath);
   return hit?.identity ?? [];
+}
+
+function singletonKey(section, record) {
+  const path = record.groupPath || "";
+  const groups = listGroups(section.fieldTree.children);
+  const hit = path ? groups.find((group) => group.path === path) : null;
+  if (hit?.repeatable || (!hit && path)) return null;
+  const nested = groups.some(
+    (group) => group.repeatable && path.startsWith(`${group.path}.`)
+  );
+  return nested ? `${path}\0${record.parentRecordId ?? ""}` : path;
+}
+
+/** One row per non-repeatable group. Repeatable groups are unchanged. */
+export function collapseSingletonRecords(section, records) {
+  const live = (records ?? []).filter((record) => !record.deletedAt);
+  const winner = new Map();
+  for (const record of live) {
+    const key = singletonKey(section, record);
+    if (key == null) continue;
+    const current = winner.get(key);
+    if (!current || (record.sortOrder ?? 0) < (current.sortOrder ?? 0)) {
+      winner.set(key, record);
+    }
+  }
+
+  const emitted = new Set();
+  const out = [];
+  for (const record of live) {
+    const key = singletonKey(section, record);
+    if (key == null) {
+      out.push(record);
+      continue;
+    }
+    if (emitted.has(key)) continue;
+    emitted.add(key);
+    out.push(winner.get(key));
+  }
+  return out;
+}
+
+export function findSingletonRecord(section, records, groupPath, parentRecordId) {
+  const probe = {
+    groupPath: groupPath || "",
+    parentRecordId: parentRecordId ?? null,
+  };
+  const key = singletonKey(section, probe);
+  if (key == null) return null;
+  return (
+    collapseSingletonRecords(section, records).find(
+      (record) => singletonKey(section, record) === key
+    ) ?? null
+  );
 }
 
 export function sectionIsLocked(state) {

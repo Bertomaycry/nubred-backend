@@ -1,9 +1,12 @@
+import { fieldStoreBlockingRules } from "../_shared/generic.rules.js";
+
 /**
  * Confirmation blocking rules for the Phase section.
  * Source spec: Doc F, Section 4 — Phases: "What blocks confirmation"
  */
 export const phaseRules = {
   blocking: [
+    ...fieldStoreBlockingRules,
     {
       id: "phase_missing_type",
       type: "CUSTOM",
@@ -13,11 +16,6 @@ export const phaseRules = {
       check({ extraction }) {
         return extraction?.phases?.some((p) => !p.type) ?? false;
       },
-    },
-    {
-      id: "unresolved_conflicts",
-      type: "NO_CONFLICTS",
-      message: "All Conflicting fields must be resolved before confirming.",
     },
   ],
 

@@ -24,6 +24,14 @@ export function userFacingStepError(raw) {
     return "The model returned data this section could not store. Nothing was saved.";
   }
 
+  if (/too many states|schema was too large|compiled grammar is too large|SCHEMA_CONSTRAINT|response_schema|property is not defined/i.test(message)) {
+    return "The extraction schema was rejected by the model. Nothing was saved for this section.";
+  }
+
+  if (/output limit|MAX_TOKENS/i.test(message)) {
+    return "The extraction model hit the output limit. Nothing was saved for this part.";
+  }
+
   return message.length > 280 ? `${message.slice(0, 277)}...` : message;
 }
 
@@ -68,10 +76,6 @@ export function noticeForSection(steps, sectionKey, chipAll, runStatus) {
 
   if (!mine.length && chipAll === 0 && (runStatus === "PARTIAL" || runStatus === "FAILED")) {
     return "This section was not filled because extraction did not complete.";
-  }
-
-  if (succeeded && chipAll === 0) {
-    return "Extraction finished and no fields were saved for this section.";
   }
 
   return null;

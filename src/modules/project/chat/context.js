@@ -2,6 +2,8 @@ import { assembleCorpus, pipelineDocumentWhere } from "../extraction/corpus.js";
 import { composeChatSystemPrompt } from "../prompt/compose.js";
 import { requireSectionKey, loadSectionEvidence } from "../review/load.js";
 import { listSectionRecords } from "../field-store/repository.js";
+import { recordsToPayload } from "../field-store/payload.js";
+import { resolveFieldTarget } from "./field-target.js";
 import { DOWNSTREAM_WARNING } from "./intents.js";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,19 +17,31 @@ export async function loadChatContext({
   db,
   projectId,
   sectionKey,
+  fieldPath,
   recordId,
   fieldKey,
   documentIds,
 }) {
   const section = requireSectionKey(sectionKey);
-  const records = await listSectionRecords(db, projectId, sectionKey);
+  const [state, records] = await Promise.all([
+    db.sectionState.findUnique({
+      where: { projectId_sectionKey: { projectId, sectionKey } },
+    }),
+    listSectionRecords(db, projectId, sectionKey),
+  ]);
+
+  const reviewable =
+    state?.status === "TO_REVIEW" ||
+    state?.status === "CONFIRMED" ||
+    records.length > 0;
   const row = {
     id: `${projectId}:${sectionKey}`,
     sectionKey,
-    status: records.length ? "SUCCEEDED" : "QUEUED",
-    payload: records.length
-      ? (await import("../field-store/payload.js")).recordsToPayload(records)
-      : null,
+    status: reviewable ? "SUCCEEDED" : state?.status ?? "QUEUED",
+    payload: reviewable ? recordsToPayload(records, section) : null,
+    fieldMeta: {},
+    reviewState: state?.reviewState ?? {},
+    updatedAt: state?.updatedAt ?? null,
   };
 
   const pipelineDocs = await db.document.findMany({
@@ -53,14 +67,36 @@ export async function loadChatContext({
       where: { id: { in: documentIds }, projectId },
       include: { pages: { orderBy: { pageNumber: "asc" } } },
     });
+    if (scopedDocs.length !== documentIds.length) {
+      throw Object.assign(
+        new Error("One or more documentIds do not belong to this project."),
+        { code: 400 }
+      );
+    }
+    const notReady = scopedDocs.filter((doc) => doc.status !== "READY");
+    if (notReady.length) {
+      throw Object.assign(
+        new Error(
+          "Chatbot documents must finish text extraction (status READY) before they can be used in chat. Poll GET .../documents/:id."
+        ),
+        { code: 409 }
+      );
+    }
+    const wrongScope = scopedDocs.filter(
+      (doc) => doc.origin !== "CHATBOT" || doc.sectionKey !== sectionKey
+    );
+    if (wrongScope.length) {
+      throw Object.assign(
+        new Error(
+          'Chat attachments must be uploaded with origin CHATBOT for this sectionKey. Use init-upload with origin: "CHATBOT" and sectionKey set to the active section.'
+        ),
+        { code: 400 }
+      );
+    }
   }
 
   let evidence = await loadSectionEvidence(db, projectId, sectionKey);
-  if (recordId && fieldKey) {
-    evidence = evidence.filter(
-      (e) => e.recordId === recordId && e.fieldKey === fieldKey
-    );
-  }
+  evidence = filterEvidence(evidence, section, records, { fieldPath, recordId, fieldKey });
 
   const rolePath = join(__dirname, "../sections", sectionKey, "prompts", "00-role.md");
   let systemPrompt;
@@ -74,6 +110,7 @@ export async function loadChatContext({
   return {
     db,
     section,
+    state,
     row,
     records,
     pipelineDocs,
@@ -82,6 +119,26 @@ export async function loadChatContext({
     evidence,
     systemPrompt,
   };
+}
+
+function filterEvidence(evidence, section, records, { fieldPath, recordId, fieldKey }) {
+  if (recordId && fieldKey) {
+    return evidence.filter((item) => item.recordId === recordId && item.fieldKey === fieldKey);
+  }
+  if (!fieldPath && !fieldKey) return evidence;
+
+  try {
+    const target = resolveFieldTarget(section, records, { fieldPath, recordId, fieldKey });
+    if (target.recordId) {
+      return evidence.filter(
+        (item) => item.recordId === target.recordId && item.fieldKey === target.fieldKey
+      );
+    }
+    return evidence.filter((item) => item.fieldKey === target.fieldKey);
+  } catch {
+    if (fieldKey) return evidence.filter((item) => item.fieldKey === fieldKey);
+    return evidence;
+  }
 }
 
 export function buildCorpusText(documents, relevantDocTypes) {

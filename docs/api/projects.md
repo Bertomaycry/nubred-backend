@@ -39,6 +39,7 @@ Errors:
 
 Notes:
   - Creates a DRAFT project in the caller's client database. Client roles owner, master_project_manager and project_manager may create.
+  - Status stays DRAFT through upload and section review. It becomes ACTIVE only when Overview is confirmed and every other enabled section is already CONFIRMED. ARCHIVED is not set by any route.
   - The current user is automatically an ACTIVE VARIETY_MANAGER on the project. They can upload immediately; no extra invite step.
   - Do not POST files here. Create the project first, then use document init-upload.
 

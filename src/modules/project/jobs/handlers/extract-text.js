@@ -64,6 +64,7 @@ export async function handleExtractText(job) {
     tenantId: job.tenantId,
     projectId: document.projectId,
     documentId,
+    tenantUserId: job.payload?.tenantUserId ?? null,
   });
 }
 

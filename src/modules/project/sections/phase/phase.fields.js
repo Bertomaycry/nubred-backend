@@ -41,7 +41,7 @@ export const phaseFieldTree = {
             field({
               key: "batch_number",
               label: "Batch number",
-              type: "string",
+              type: "int",
               derive: { from: ["phase", "batch"], fn: "phaseBatchNumber" },
             }),
             field({ key: "genotypes_in_batch", label: "Genotypes in batch", type: "ref_multi", ref: { section: "genotype" } }),

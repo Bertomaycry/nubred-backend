@@ -2,18 +2,16 @@ import { z } from "zod";
 import { isGroup, walkFields } from "./traverse.js";
 
 export const fieldValueSchema = z.object({
-  value: z
-    .union([
-      z.string(),
-      z.number(),
-      z.boolean(),
-      z.array(z.union([z.string(), z.number()])),
-      z.null(),
-    ])
-    .nullable(),
+  value: z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.array(z.union([z.string(), z.number()])),
+    z.null(),
+  ]),
   status: z.enum(["found", "not_found", "not_applicable"]),
-  quote: z.string().nullable().optional(),
-  page: z.number().int().positive().nullable().optional(),
+  quote: z.string().nullable(),
+  page: z.number().nullable(),
 });
 
 /** Gemini rejects "" as an enum value; the merge maps this back to "". */
@@ -27,25 +25,27 @@ export const ROOT_GROUP_PATH = "root";
  */
 function recordSchemaFor(groupPaths, fieldKeys) {
   return z.object({
-    ref: z.string().uuid().nullable().describe("Existing record id, or null for NEW."),
+    ref: z.string().nullable().describe("Existing record id, or null for NEW."),
     group_path: (groupPaths.length ? z.enum(groupPaths) : z.string()).describe(
       `Group path from the section tree. Use "${ROOT_GROUP_PATH}" for top-level fields.`
     ),
-    parent_record_ref: z.string().uuid().nullable().optional(),
+    parent_record_ref: z.string().nullable(),
     fields: z.object(
-      Object.fromEntries(fieldKeys.map((key) => [key, fieldValueSchema.optional()]))
+      Object.fromEntries(fieldKeys.map((key) => [key, fieldValueSchema]))
     ),
   });
 }
 
 /**
  * @param {import("./types.js").SectionFieldTree} tree
- * @param {{ partIndex?: number }} [opts]
+ * @param {{ partIndex?: number, nodes?: (import("./types.js").FieldDef|import("./types.js").GroupDef)[] }} [opts]
  */
 export function buildExtractionZodSchema(tree, opts = {}) {
   const partIndex = opts.partIndex;
   let nodes = tree.children;
-  if (partIndex != null && tree.extractionParts?.[partIndex]) {
+  if (opts.nodes) {
+    nodes = opts.nodes;
+  } else if (partIndex != null && tree.extractionParts?.[partIndex]) {
     nodes = tree.extractionParts[partIndex].nodes;
   }
 

@@ -222,6 +222,7 @@ The field is absent when every invite email was sent. Nobody is a member until t
     "usersCount": 2,
     "modulesCount": 3,
     "maxProjects": 5,
+    "projectCount": 3,
     "uniqueUrl": "agri-levante",
     "createdAt": "2026-08-25T09:00:00.000Z",
     "moduleIds": ["contract", "phase", "predictive_genotype_analysis"],
@@ -246,8 +247,9 @@ The field is absent when every invite email was sent. Nobody is a member until t
 ```
 
 - `uniqueUrl` is the slug. Build the copyable host as `https://{uniqueUrl}.gov.nubred.com`.
+- `projectCount` is how many projects this client has already created. Under the Maximum projects input, show `"{projectCount} created"`. Do not submit a `maxProjects` lower than `projectCount`. The save API still accepts a lower number; new project creation then returns 409.
 - `timeUsage` values are **hours** (number, one decimal). `0` stays `0`.
-- `tokenUsage` values are **integer credits**, not raw tokens.
+- `tokenUsage` values are **integer credits**, not raw tokens. The server writes a credit when document triage, an extraction step, or section chat receives a model response, for the member who started that call. The tenant app does not post token counts. A user with no such call stays at `0`. One credit is `max(1, ceil((prompt + completion) / 1000))`. Keep rendering these four numbers. There is no new field.
 - All four periods are always present, including zeros. The bar skips zeros. The UI sums the bar; the API does not return percentages.
 - Period keys: `today`, `this_week`, `this_month`, `all_time`. Windows are UTC (today from 00:00Z, week from Monday 00:00Z, month from the 1st 00:00Z).
 - `users` are people who have joined. `usersCount` is that list only. The usage chart uses `users`.

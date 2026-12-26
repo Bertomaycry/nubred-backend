@@ -29,6 +29,7 @@ async function extractPages(buffer, mimeType) {
     case "application/vnd.ms-excel":
       return extractSpreadsheetPages(buffer);
     case "text/plain":
+    case "text/markdown":
     case "text/csv":
     case "message/rfc822":
       return extractPlaintextPages(buffer);

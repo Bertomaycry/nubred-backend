@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { ensureProvider } from "../llm/provider.js";
-import { getAtPath } from "../review/path.js";
-import { requireSucceededDraft } from "../review/load.js";
+import { recordBillableCall } from "../llm/usage.js";
 import { chatStructuredSchema } from "./schema.js";
+import { resolveFieldTarget } from "./field-target.js";
 import {
   CHAT_INTENTS,
   coerceLlmValue,
@@ -39,10 +40,14 @@ const EMPTY_STRUCTURED = {
  *   projectId: string,
  *   sectionKey: string,
  *   userId: string,
+ *   tenantId?: string,
+ *   tenantUserId?: string,
  *   message?: string,
  *   history?: Array<{ role: string, content: string }>,
  *   intent?: string,
  *   fieldPath?: string,
+ *   recordId?: string,
+ *   fieldKey?: string,
  *   documentIds?: string[],
  *   value?: unknown,
  * }} input
@@ -54,8 +59,17 @@ export async function runSectionChat(input) {
     typeof input.fieldPath === "string" && input.fieldPath.trim()
       ? input.fieldPath.trim()
       : null;
+  const recordId =
+    typeof input.recordId === "string" && input.recordId.trim()
+      ? input.recordId.trim()
+      : null;
+  const fieldKey =
+    typeof input.fieldKey === "string" && input.fieldKey.trim()
+      ? input.fieldKey.trim()
+      : null;
+  const hasFieldTarget = Boolean(recordId && fieldKey);
 
-  if (!message && documentIds.length === 0 && input.value === undefined) {
+  if (!message && documentIds.length === 0 && input.value === undefined && !hasFieldTarget) {
     throw Object.assign(
       new Error("message is required (or documentIds / value for fill and apply)."),
       { code: 400 }
@@ -70,12 +84,17 @@ export async function runSectionChat(input) {
     );
   }
   if (!intent) {
-    intent = inferChatIntent({
-      message,
-      fieldPath,
-      documentIds,
-      value: input.value,
-    });
+    intent =
+      hasFieldTarget && !message && input.value === undefined
+        ? "source"
+        : inferChatIntent({
+            message,
+            fieldPath,
+            recordId,
+            fieldKey,
+            documentIds,
+            value: input.value,
+          });
   }
 
   const ctx = await loadChatContext({
@@ -83,8 +102,12 @@ export async function runSectionChat(input) {
     projectId: input.projectId,
     sectionKey: input.sectionKey,
     fieldPath,
+    recordId,
+    fieldKey,
     documentIds,
   });
+  ctx.tenantId = input.tenantId;
+  ctx.tenantUserId = input.tenantUserId;
 
   const needsDraft = ["resolve_conflict", "fill_missing", "apply_change"].includes(
     intent
@@ -98,7 +121,7 @@ export async function runSectionChat(input) {
     );
   }
 
-  if ((intent === "resolve_conflict" || intent === "fill_missing") && !fieldPath) {
+  if ((intent === "resolve_conflict" || intent === "fill_missing") && !fieldPath && !hasFieldTarget) {
     throw Object.assign(
       new Error("fieldPath is required for resolve_conflict and fill_missing."),
       { code: 400 }
@@ -106,21 +129,27 @@ export async function runSectionChat(input) {
   }
 
   const history = normalizeHistory(input.history);
-  const userMessage = message || "(user attached documents with no extra text)";
+  const userMessage =
+    message ||
+    (hasFieldTarget
+      ? "Show the source for this field."
+      : "(user attached documents with no extra text)");
 
   switch (intent) {
     case "usual":
       return handleUsual({ ctx, history, userMessage, projectId: input.projectId });
     case "source":
-      return handleSource({ ctx, history, userMessage, fieldPath });
+      return handleSource({ ctx, history, userMessage, fieldPath, recordId, fieldKey });
     case "resolve_conflict":
-      return handleResolveConflict({ ctx, history, userMessage, fieldPath });
+      return handleResolveConflict({ ctx, history, userMessage, fieldPath, recordId, fieldKey });
     case "fill_missing":
       return handleFillMissing({
         ctx,
         history,
         userMessage,
         fieldPath,
+        recordId,
+        fieldKey,
         projectId: input.projectId,
         sectionKey: input.sectionKey,
         userId: input.userId,
@@ -131,6 +160,8 @@ export async function runSectionChat(input) {
         history,
         userMessage,
         fieldPath,
+        recordId,
+        fieldKey,
         value: input.value,
         projectId: input.projectId,
         sectionKey: input.sectionKey,
@@ -227,6 +258,7 @@ async function handleUsual({ ctx, history, userMessage }) {
     ],
     userMessage,
   });
+  await recordChatUsage(ctx, result.usage);
 
   return baseReply("usual", {
     message: result.text?.trim() || "I could not produce a reply just now. Please try again.",
@@ -234,7 +266,7 @@ async function handleUsual({ ctx, history, userMessage }) {
   });
 }
 
-async function handleSource({ ctx, history, userMessage, fieldPath }) {
+async function handleSource({ ctx, history, userMessage, fieldPath, recordId, fieldKey }) {
   const docs = allDocs(ctx);
   const corpus = buildCorpusText(docs, ctx.section.relevantDocTypes);
   const structured = await callStructured({
@@ -245,6 +277,7 @@ async function handleSource({ ctx, history, userMessage, fieldPath }) {
       "The user wants SOURCE citations (filename + short quote).",
       "Fill sources[] with every relevant document snippet. message is a short intro sentence.",
       "options and changes must be empty. found can be true if any source was found.",
+      fieldKey ? `Prefer citations for field ${fieldKey}.` : "",
       fieldPath ? `Prefer citations for fieldPath ${fieldPath}.` : "",
     ].join("\n"),
     extraUser: [
@@ -260,7 +293,9 @@ async function handleSource({ ctx, history, userMessage, fieldPath }) {
   });
 
   const sources = serializeSources(
-    structured.sources?.length ? structured.sources : evidenceAsSources(ctx.evidence, fieldPath),
+    structured.sources?.length
+      ? structured.sources
+      : evidenceAsSources(ctx.evidence, { fieldPath, recordId, fieldKey }),
     docs
   );
 
@@ -276,9 +311,11 @@ async function handleSource({ ctx, history, userMessage, fieldPath }) {
   });
 }
 
-async function handleResolveConflict({ ctx, history, userMessage, fieldPath }) {
+async function handleResolveConflict({ ctx, history, userMessage, fieldPath, recordId, fieldKey }) {
   const docs = allDocs(ctx);
-  const current = getAtPath(ctx.row.payload, fieldPath);
+  const target = currentTarget(ctx, { fieldPath, recordId, fieldKey });
+  const path = target.fieldPath;
+  const current = target.value;
   const corpus = buildCorpusText(docs, ctx.section.relevantDocTypes);
   const structured = await callStructured({
     ctx,
@@ -290,7 +327,7 @@ async function handleResolveConflict({ ctx, history, userMessage, fieldPath }) {
       "Say which value looks more credible and why in message.",
       "Fill options[] with KEEP <current> and CHANGE TO <other> buttons.",
       "changes must be empty. found true if at least two readings exist.",
-      `fieldPath=${fieldPath}. Current draft value=${JSON.stringify(current ?? null)}.`,
+      `fieldPath=${path}. Current draft value=${JSON.stringify(current ?? null)}.`,
     ].join("\n"),
     extraUser: [
       "Stored citations for this field:",
@@ -302,7 +339,9 @@ async function handleResolveConflict({ ctx, history, userMessage, fieldPath }) {
   });
 
   const sources = serializeSources(
-    structured.sources?.length ? structured.sources : evidenceAsSources(ctx.evidence, fieldPath),
+    structured.sources?.length
+      ? structured.sources
+      : evidenceAsSources(ctx.evidence, { fieldPath: path, recordId: target.recordId, fieldKey: target.fieldKey }),
     docs
   );
 
@@ -310,17 +349,17 @@ async function handleResolveConflict({ ctx, history, userMessage, fieldPath }) {
     action: option.action === "KEEP" ? "KEEP" : "CHANGE",
     label: option.label,
     value: coerceLlmValue(option.value),
-    fieldPath,
+    fieldPath: path,
   }));
 
   if (options.length < 2) {
-    options = buildFallbackOptions(current, ctx.evidence, fieldPath);
+    options = buildFallbackOptions(current, ctx.evidence, path);
   }
 
   const distinctDocs = new Set(sources.map((item) => item.documentName)).size;
   const message =
     structured.message ||
-    `Sure, based on the document, I found ${Math.max(distinctDocs, sources.length)} confliction data on ${fieldLabelFromPath(fieldPath)} field`;
+    `Sure, based on the document, I found ${Math.max(distinctDocs, sources.length)} confliction data on ${target.label || fieldLabelFromPath(path)} field`;
 
   return baseReply("resolve_conflict", {
     message,
@@ -336,6 +375,8 @@ async function handleFillMissing({
   history,
   userMessage,
   fieldPath,
+  recordId,
+  fieldKey,
   projectId,
   sectionKey,
   userId,
@@ -345,14 +386,16 @@ async function handleFillMissing({
     docs.length ? docs : ctx.pipelineDocs,
     ctx.section.relevantDocTypes
   );
-  const current = getAtPath(ctx.row.payload, fieldPath);
+  const target = currentTarget(ctx, { fieldPath, recordId, fieldKey });
+  const path = target.fieldPath;
+  const current = target.value;
 
   const extraSystem = [
     "Fill a MISSING field for the active section only.",
     ctx.scopedDocs.length
       ? "Use ONLY the newly attached chatbot documents. Ignore other project files unless the user described a value in chat."
       : "The user may describe the value in chat instead of attaching a file.",
-    `Target fieldPath=${fieldPath}. Current value=${JSON.stringify(current ?? null)}.`,
+    `Target fieldPath=${path}. Current value=${JSON.stringify(current ?? null)}.`,
     "If you find a value: found=true and changes[] with one row (field_path, field_label, previous_value, new_value).",
     "If not found: found=false, empty changes, message explaining nothing was found.",
     "Do not invent values that are not in the new documents or the user message.",
@@ -376,34 +419,42 @@ async function handleFillMissing({
     return baseReply("fill_missing", {
       message:
         structured.message ||
-        `I could not find ${fieldLabelFromPath(fieldPath)} in the uploaded document. Please share another file or describe it here.`,
+        `I could not find ${target.label || fieldLabelFromPath(path)} in the uploaded document. Please share another file or describe it here.`,
       found: false,
       applied: false,
       extraction: extractionSnapshot(ctx.row),
     });
   }
 
+  const changes = (structured.changes ?? []).map((change) => ({
+    ...change,
+    field_path: change.field_path || path,
+    recordId: target.recordId,
+    fieldKey: target.fieldKey,
+  }));
+
   const result = await applyChatChanges({
     db: ctx.db,
     projectId,
     sectionKey,
     userId,
-    changes: structured.changes,
+    changes,
     reason: userMessage.slice(0, 500),
   });
 
   if (structured.sources?.length) {
+    const written = result.applied[0];
     await appendFieldEvidence({
       db: ctx.db,
       projectId,
       sectionKey,
-      fieldPath,
+      recordId: written?.recordId ?? target.recordId,
+      fieldKey: written?.fieldKey ?? target.fieldKey,
       sources: structured.sources,
       documents: docs.length ? docs : allDocs(ctx),
     });
   }
 
-  const latest = await requireSucceededDraft(ctx.db, projectId, sectionKey);
   return baseReply("fill_missing", {
     message: changeCountMessage(result.applied),
     sources: serializeSources(structured.sources, docs.length ? docs : allDocs(ctx)),
@@ -411,7 +462,7 @@ async function handleFillMissing({
     found: true,
     applied: true,
     warning: result.warning,
-    extraction: extractionSnapshot(latest),
+    extraction: extractionSnapshot(result.section),
   });
 }
 
@@ -420,12 +471,15 @@ async function handleApplyChange({
   history,
   userMessage,
   fieldPath,
+  recordId,
+  fieldKey,
   value,
   projectId,
   sectionKey,
   userId,
 }) {
-  if (value !== undefined && fieldPath) {
+  if (value !== undefined && (fieldPath || (recordId && fieldKey))) {
+    const target = currentTarget(ctx, { fieldPath, recordId, fieldKey });
     const result = await applyChatChanges({
       db: ctx.db,
       projectId,
@@ -433,8 +487,10 @@ async function handleApplyChange({
       userId,
       changes: [
         {
-          fieldPath,
-          fieldLabel: fieldLabelFromPath(fieldPath),
+          fieldPath: target.fieldPath,
+          recordId: target.recordId,
+          fieldKey: target.fieldKey,
+          fieldLabel: target.label || fieldLabelFromPath(target.fieldPath),
           value,
         },
       ],
@@ -461,9 +517,13 @@ async function handleApplyChange({
     extraSystem: [
       "The user wants to CHANGE one or more draft fields.",
       "Parse which field_path values to write. Include cascading fields (e.g. a count when a list changes).",
+      "A list or multi-select field (languages, role_in_this_contract, countries) is one field. Use field_path languages, not languages[0]. new_value is the full JSON array, e.g. [\"German\"].",
+      "Repeatable groups use an index: parties[0].name_as_written.",
       "found=true and changes[] filled when the request is clear and values fit the draft shape.",
       "If you cannot tell which field, found=false and ask a clarifying question. Empty changes.",
-      fieldPath ? `Preferred target fieldPath=${fieldPath}.` : "",
+      fieldPath || (recordId && fieldKey)
+        ? `Preferred target fieldPath=${currentTarget(ctx, { fieldPath, recordId, fieldKey }).fieldPath}.`
+        : "",
     ].join("\n"),
     extraUser: [
       "Current draft JSON:",
@@ -506,15 +566,25 @@ async function handleApplyChange({
   });
 }
 
-function evidenceAsSources(evidence, fieldPath) {
-  const rows = fieldPath
-    ? evidence.filter(
-        (item) =>
-          item.fieldPath === fieldPath ||
-          item.fieldPath.startsWith(`${fieldPath}.`) ||
-          item.fieldPath.startsWith(`${fieldPath}[`)
-      )
-    : evidence;
+function currentTarget(ctx, { fieldPath, recordId, fieldKey }) {
+  return resolveFieldTarget(ctx.section, ctx.records, { fieldPath, recordId, fieldKey });
+}
+
+function evidenceAsSources(evidence, { fieldPath, recordId, fieldKey } = {}) {
+  let rows = evidence ?? [];
+  if (recordId && fieldKey) {
+    rows = rows.filter((item) => item.recordId === recordId && item.fieldKey === fieldKey);
+  } else if (fieldKey) {
+    rows = rows.filter((item) => item.fieldKey === fieldKey);
+  } else if (fieldPath) {
+    rows = rows.filter(
+      (item) =>
+        item.fieldPath === fieldPath ||
+        item.fieldKey === fieldPath ||
+        item.fieldPath?.startsWith(`${fieldPath}.`) ||
+        item.fieldPath?.startsWith(`${fieldPath}[`)
+    );
+  }
   return rows.map((item) => ({
     document_name: item.documentName,
     quote: item.quote,
@@ -539,8 +609,19 @@ function buildFallbackOptions(current, evidence, fieldPath) {
   return options;
 }
 
+async function recordChatUsage(ctx, usage) {
+  await recordBillableCall({
+    tenantId: ctx?.tenantId,
+    tenantUserId: ctx?.tenantUserId,
+    moduleId: ctx?.section?.key,
+    promptTokens: usage?.inputTokens,
+    completionTokens: usage?.outputTokens,
+    requestId: `chat:${randomUUID()}`,
+  });
+}
+
 function isMockProvider() {
-  return (process.env.NUBRED_LLM_PROVIDER ?? "gemini").trim().toLowerCase() === "mock";
+  return (process.env.NUBRED_LLM_PROVIDER ?? "claude").trim().toLowerCase() === "mock";
 }
 
 async function callStructured({ ctx, history, userMessage, extraSystem, extraUser }) {
@@ -580,6 +661,7 @@ async function callStructured({ ctx, history, userMessage, extraSystem, extraUse
     userContent,
     schema: chatStructuredSchema,
   });
+  await recordChatUsage(ctx, result.usage);
 
   const parsed = chatStructuredSchema.safeParse(result.data);
   if (!parsed.success) {

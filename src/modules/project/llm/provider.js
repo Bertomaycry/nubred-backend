@@ -1,7 +1,7 @@
 /**
  * LLMProvider — the single interface all AI calls go through.
  *
- * Concrete implementations: GeminiProvider (default), MockProvider (tests/dev).
+ * Concrete implementations: ClaudeProvider (default), GeminiProvider (local), MockProvider.
  * All AI calls MUST go through ensureProvider()/getProvider() — never call a
  * vendor SDK outside this module.
  */
@@ -42,8 +42,8 @@ let _initPromise = null;
 /** @type {Error | null} */
 let _initError = null;
 
-function providerName() {
-  return (process.env.NUBRED_LLM_PROVIDER ?? "gemini").trim().toLowerCase();
+export function providerName() {
+  return (process.env.NUBRED_LLM_PROVIDER ?? "claude").trim().toLowerCase();
 }
 
 /**
@@ -57,6 +57,11 @@ export async function initProvider() {
   _initPromise = (async () => {
     const name = providerName();
     switch (name) {
+      case "claude": {
+        const { ClaudeProvider } = await import("./claude.provider.js");
+        _activeProvider = new ClaudeProvider();
+        break;
+      }
       case "gemini": {
         const { GeminiProvider } = await import("./gemini.provider.js");
         _activeProvider = new GeminiProvider();
@@ -70,7 +75,7 @@ export async function initProvider() {
       default:
         throw new Error(
           `Unknown NUBRED_LLM_PROVIDER value: "${name}". ` +
-            `Supported values: 'gemini', 'mock'.`
+            `Supported values: 'claude', 'gemini', 'mock'.`
         );
     }
     _initError = null;
@@ -98,8 +103,9 @@ export async function ensureProvider() {
     throw Object.assign(
       new Error(
         `LLM provider unavailable: ${error.message}. ` +
-          `Set NUBRED_LLM_PROVIDER=mock for local development without a key, ` +
-          `or set GEMINI_API_KEY for Gemini.`
+          `Set ANTHROPIC_API_KEY for Claude, ` +
+          `NUBRED_LLM_PROVIDER=gemini with GEMINI_API_KEY for local Gemini, ` +
+          `or NUBRED_LLM_PROVIDER=mock without a key.`
       ),
       { code: 503 }
     );

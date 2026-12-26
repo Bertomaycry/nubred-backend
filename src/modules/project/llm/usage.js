@@ -1,16 +1,21 @@
 import prisma from "../../../lib/prisma.js";
 import { AI_MODULE_IDS } from "../../client/modules.js";
 import { creditsFor } from "../../client/usage.js";
+import { READING_ORDER } from "../sections/field-tree/types.js";
+
+/** Project-creation calls that bill the user who triggered them. */
+const PROJECT_AI_MODULES = new Set([...READING_ORDER, "document_triage"]);
+
+function isBillableModule(moduleId) {
+  return AI_MODULE_IDS.includes(moduleId) || PROJECT_AI_MODULES.has(moduleId);
+}
 
 /**
- * Write one ai_usage_events row for a SUCCESSFUL call to an AI module.
- * Call it only after the provider returned a billable response, with the
- * tenant user taken from the login (req.tenantUser), never from a body.
+ * Write one ai_usage_events row after the provider returned a billable response.
+ * The tenant user is the logged-in member who started the call, never a body field.
  *
  * `requestId` is unique per provider call; a retry of the same call is a no-op.
- * Governance modules (not in AI_MODULE_IDS) never write credits.
- *
- * Nothing calls this yet; the AI modules wire it in when they ship.
+ * A call that throws before a response writes nothing.
  *
  * @param {{
  *   tenantId: string,
@@ -30,7 +35,7 @@ export async function recordAiUsage({
   completionTokens,
   requestId,
 }) {
-  if (!AI_MODULE_IDS.includes(moduleId)) {
+  if (!isBillableModule(moduleId)) {
     throw new Error(`"${moduleId}" is not an AI module; it never writes credits.`);
   }
   if (!requestId) throw new Error("requestId is required.");
@@ -53,4 +58,20 @@ export async function recordAiUsage({
   });
 
   return { recorded: result.count === 1, credits };
+}
+
+/**
+ * Same write as recordAiUsage, but a missing user or a storage error does not
+ * fail the extraction or chat that just succeeded.
+ */
+export async function recordBillableCall(params) {
+  if (!params?.tenantId || !params?.tenantUserId) {
+    return { recorded: false, credits: 0 };
+  }
+  try {
+    return await recordAiUsage(params);
+  } catch (error) {
+    console.warn(`AI usage was not recorded: ${error.message}`);
+    return { recorded: false, credits: 0 };
+  }
 }

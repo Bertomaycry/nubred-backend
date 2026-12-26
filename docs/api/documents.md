@@ -23,7 +23,7 @@ Request:
   Constraints:
     files.length  1–20
     size          1 … 52428800 (50 MB) per file
-    types         PDF, DOCX, XLSX, XLS, TXT, CSV, EML
+    types         PDF, DOCX, XLSX, XLS, TXT, MD, CSV, EML
 
 Response 201:
   {
@@ -61,7 +61,7 @@ Errors:
   400 { "success": false, "message": "Body must include a non-empty files array." }
   400 { "success": false, "message": "A maximum of 20 files can be initialised per request." }
   400 { "success": false, "message": "Each file must include a filename." }
-  400 { "success": false, "message": "\"<filename>\" is not an allowed type. Accepted: PDF, DOCX, XLSX, XLS, TXT, CSV, EML. Convert .doc files to .docx." }
+  400 { "success": false, "message": "\"<filename>\" is not an allowed type. Accepted: PDF, DOCX, XLSX, XLS, TXT, MD, CSV, EML. Convert .doc files to .docx." }
   400 { "success": false, "message": "\"<filename>\" is missing a valid size." }
   400 { "success": false, "message": "\"<filename>\" exceeds the 50 MB upload limit." }
   401 unauthorized

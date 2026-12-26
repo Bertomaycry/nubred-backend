@@ -36,8 +36,9 @@ export function serializeClientListItem(tenant) {
  * Admin detail / edit payload.
  * @param {object} tenant with users[] and modules[] loaded
  * @param {{ time: Map, tokens: Map }} usage from loadTenantUsage
+ * @param {number} [projectCount] projects already created in the client database
  */
-export function serializeClientDetail(tenant, usage) {
+export function serializeClientDetail(tenant, usage, projectCount = 0) {
   const moduleIds = enabledModuleIds(tenant.modules);
   const users = [...tenant.users].sort(compareUsers).map((u) => ({
     id: u.id,
@@ -54,6 +55,7 @@ export function serializeClientDetail(tenant, usage) {
     usersCount: tenant.users.length,
     modulesCount: moduleIds.length,
     maxProjects: tenant.maxProjects,
+    projectCount,
     uniqueUrl: tenant.slug,
     createdAt: tenant.createdAt,
     moduleIds,

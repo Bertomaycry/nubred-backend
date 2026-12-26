@@ -52,6 +52,7 @@ export const startExtraction = asyncHandler(async (req, res) => {
       db: req.db,
       projectId: req.project.id,
       tenantId: req.tenant.id,
+      tenantUserId: req.tenantUser?.id ?? null,
       enabledModules: await loadEnabledModules(req.tenant.id),
       scope: "full",
     });

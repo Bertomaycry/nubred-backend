@@ -510,6 +510,8 @@ model DocumentPage {
 model ExtractionRun {
   id           String              @id @default(uuid())
   projectId    String
+  // Platform tenant_users.id of the person who started the run. No FK: that table is not in this database.
+  triggeredById String?
   status       ExtractionRunStatus @default(QUEUED)
   scope        String              @default("full") // full | section:<key>
   documentIds  Json?
@@ -671,6 +673,8 @@ model FieldValue {
   review       FieldReviewState     @default(PENDING)
   reviewedById String?
   reviewedAt   DateTime?
+  /// Field state from before the current accept, edit, gap, or choose. Cleared on undo.
+  undoState    Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

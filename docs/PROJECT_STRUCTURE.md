@@ -373,7 +373,7 @@ Everything above except Queue lives in the **tenant** schema. User columns (`cre
 
 ### Client management (admin)
 
-Spec: [`NuBred_Client_Module_Backend_Guide.html`](./NuBred_Client_Module_Backend_Guide.html). Code: `src/modules/client/` (modules, roles, slug, zod schema, `provision.js`, `update.js`, `invites.js`, `usage.js`, `serialize.js`), `src/controllers/admin-client.controller.js` (`/api/admin/clients`), `src/controllers/invitation.controller.js` (`POST /api/invitations/accept`), `usage.controller.js` (`POST /api/usage/heartbeat`), `llm/usage.js` (`recordAiUsage`, not wired yet). A client save stores pending invites, not members. `tenant_users` is written when the person accepts.
+Spec: [`NuBred_Client_Module_Backend_Guide.html`](./NuBred_Client_Module_Backend_Guide.html). Code: `src/modules/client/` (modules, roles, slug, zod schema, `provision.js`, `update.js`, `invites.js`, `usage.js`, `serialize.js`), `src/controllers/admin-client.controller.js` (`/api/admin/clients`), `src/controllers/invitation.controller.js` (`POST /api/invitations/accept`), `usage.controller.js` (`POST /api/usage/heartbeat`), `llm/usage.js` (`recordAiUsage`, called after a triage, extract, or section-chat model response). A client save stores pending invites, not members. `tenant_users` is written when the person accepts.
 
 | Prisma schema | Client | Migrations |
 |---|---|---|
